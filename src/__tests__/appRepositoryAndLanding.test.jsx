@@ -3,9 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 
 const {
+    mockGetRedirectResult,
     mockOnAuthStateChanged,
     mockSignInWithEmailAndPassword,
     mockSignInWithPopup,
+    mockSignInWithRedirect,
     mockSignOut,
     mockCollection,
     mockDoc,
@@ -19,9 +21,11 @@ const {
     const batchSet = vi.fn();
     const batchCommit = vi.fn().mockResolvedValue();
     return {
+        mockGetRedirectResult: vi.fn().mockResolvedValue(null),
         mockOnAuthStateChanged: vi.fn(),
         mockSignInWithEmailAndPassword: vi.fn(),
         mockSignInWithPopup: vi.fn(),
+        mockSignInWithRedirect: vi.fn(),
         mockSignOut: vi.fn(),
         mockCollection: vi.fn((_db, ...segments) => ({ path: segments.join('/') })),
         mockDoc: vi.fn((_db, ...segments) => ({ path: segments.join('/'), id: segments[segments.length - 1] })),
@@ -47,9 +51,11 @@ vi.mock('firebase/auth', () => ({
     GoogleAuthProvider: vi.fn(function MockGoogleProvider() {
         this.setCustomParameters = vi.fn();
     }),
+    getRedirectResult: mockGetRedirectResult,
     onAuthStateChanged: mockOnAuthStateChanged,
     signInWithEmailAndPassword: mockSignInWithEmailAndPassword,
     signInWithPopup: mockSignInWithPopup,
+    signInWithRedirect: mockSignInWithRedirect,
     signOut: mockSignOut,
 }));
 
@@ -83,6 +89,7 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
         vi.stubEnv('VITE_ADMIN_EMAIL', 'rosy.real@gmail.com');
         authCallback = null;
 
+        mockGetRedirectResult.mockResolvedValue(null);
         mockOnAuthStateChanged.mockImplementation((_auth, cb) => {
             authCallback = cb;
             return vi.fn();
@@ -189,6 +196,30 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
             });
 
             expect(screen.getByText('Acesso do Proprietário')).toBeInTheDocument();
+        });
+
+        it('processa retorno autorizado e não autorizado de signInWithRedirect via getRedirectResult', async () => {
+            mockGetRedirectResult.mockResolvedValueOnce({
+                user: { email: 'rosy.real@gmail.com' },
+            });
+            render(<App />);
+
+            expect(await screen.findByText('Gerenciador de Preços')).toBeInTheDocument();
+            expect(window.location.hash).toBe('#/admin');
+
+            mockGetRedirectResult.mockResolvedValueOnce({
+                user: { email: 'intruso@gmail.com' },
+            });
+            mockSignOut.mockResolvedValueOnce();
+            window.location.hash = '#/admin';
+
+            render(<App />);
+            await waitFor(() => {
+                expect(mockSignOut).toHaveBeenCalledTimes(1);
+            });
+            expect(
+                await screen.findByText('Acesso negado. O e-mail intruso@gmail.com não tem permissão de administrador.')
+            ).toBeInTheDocument();
         });
 
         it('adiciona, edita individualmente sem afetar outros serviços e remove serviço', async () => {

@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/__/auth/(.*)",
+      "destination": "https://rosy-cabelereira.firebaseapp.com/__/auth/$1"
+    },
+    {
+      "source": "/__/firebase/(.*)",
+      "destination": "https://rosy-cabelereira.firebaseapp.com/__/firebase/$1"
+    }
+  ]
+}

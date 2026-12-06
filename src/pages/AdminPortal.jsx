@@ -3,7 +3,7 @@ import { Eye, ShieldCheck, AlertCircle, Sliders, LogOut, CheckCircle2, DollarSig
 import { SALON_IMAGE_PRESETS, formatCurrency } from '../utils/constants';
 import SalonLogo from '../components/common/SalonLogo';
 import ServiceFormModal from '../components/admin/ServiceFormModal';
-import { signInWithEmailAndPassword, signInWithPopup, signOut } from 'firebase/auth';
+import { signInWithEmailAndPassword, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 import { auth, googleProvider, isAuthorizedAdminEmail } from '../config/firebase';
 
 export default function AdminPortal({ services, salonSettings, isAdminAuthenticated, setIsAdminAuthenticated, salonRepository, onNavigatePublic, showToast }) {
@@ -44,11 +44,11 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
     };
 
     const handleGoogleLogin = async () => {
-        setLoginError('');
         if (!auth || !googleProvider) {
             setLoginError('Firebase não configurado. Verifique as variáveis no arquivo .env.');
             return;
         }
+        setLoginError('');
         try {
             const result = await signInWithPopup(auth, googleProvider);
             const userEmail = result.user.email || '';
@@ -65,6 +65,20 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
                 setLoginError(`Acesso negado. O e-mail ${userEmail} não tem permissão de administrador.`);
             }
         } catch (error) {
+            if (
+                error?.code === 'auth/popup-blocked' ||
+                error?.code === 'auth/operation-not-supported-in-this-environment'
+            ) {
+                try {
+                    await signInWithRedirect(auth, googleProvider);
+                    return;
+                } catch (redirectError) {
+                    console.error('Erro no redirecionamento com Google:', redirectError);
+                    setLoginError('Não foi possível redirecionar para o login do Google. Tente novamente.');
+                    return;
+                }
+            }
+
             console.error('Erro no login com Google:', error);
             if (error?.code === 'auth/popup-closed-by-user') {
                 setLoginError('Login cancelado. A janela do Google foi fechada antes de concluir.');

@@ -2,9 +2,15 @@ import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
+const isProductionBrowser =
+    typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1'].includes(window.location.hostname);
+
 const firebaseConfig = {
     apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-    authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    authDomain: isProductionBrowser
+        ? window.location.host
+        : import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
     projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
     storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
     messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
@@ -49,6 +55,7 @@ export const isAuthorizedAdminEmail = (email, fallbackEmail = '') => {
     if (!email) return false;
     const rawEmails = import.meta.env.VITE_ADMIN_EMAIL || fallbackEmail || '';
     const allowedEmails = rawEmails
+        .replace(/['"]/g, '')
         .split(',')
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean);

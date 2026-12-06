@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-const { mockSignInWithEmailAndPassword, mockSignInWithPopup, mockSignOut } = vi.hoisted(() => ({
+const { mockSignInWithEmailAndPassword, mockSignInWithPopup, mockSignInWithRedirect, mockSignOut } = vi.hoisted(() => ({
     mockSignInWithEmailAndPassword: vi.fn(),
     mockSignInWithPopup: vi.fn(),
+    mockSignInWithRedirect: vi.fn(),
     mockSignOut: vi.fn(),
 }));
 
@@ -15,6 +16,7 @@ vi.mock('firebase/auth', () => ({
     }),
     signInWithEmailAndPassword: mockSignInWithEmailAndPassword,
     signInWithPopup: mockSignInWithPopup,
+    signInWithRedirect: mockSignInWithRedirect,
     signOut: mockSignOut,
 }));
 
@@ -68,10 +70,14 @@ describe('Autenticação e Autorização', () => {
             expect(isAuthorizedAdminEmail(undefined)).toBe(false);
         });
 
-        it('aceita múltiplos e-mails separados por vírgula ignorando espaços e maiúsculas', () => {
+        it('aceita múltiplos e-mails separados por vírgula ignorando espaços, aspas e maiúsculas', () => {
             expect(isAuthorizedAdminEmail('rosy.admin@gmail.com')).toBe(true);
             expect(isAuthorizedAdminEmail('  SOCIO@GMAIL.COM  ')).toBe(true);
             expect(isAuthorizedAdminEmail('intruso@gmail.com')).toBe(false);
+
+            vi.stubEnv('VITE_ADMIN_EMAIL', '"com.aspas@gmail.com", \'outra@gmail.com\'');
+            expect(isAuthorizedAdminEmail('com.aspas@gmail.com')).toBe(true);
+            expect(isAuthorizedAdminEmail('outra@gmail.com')).toBe(true);
         });
 
         it('não quebra e retorna false quando VITE_ADMIN_EMAIL e fallback estão vazios ou undefined', () => {
@@ -182,6 +188,23 @@ describe('Autenticação e Autorização', () => {
             ).toBeInTheDocument();
             expect(mockSignOut).toHaveBeenCalledTimes(1);
             expect(props.setIsAdminAuthenticated).toHaveBeenCalledWith(false);
+        });
+
+        it('faz fallback automático para signInWithRedirect quando o navegador bloqueia o pop-up (auth/popup-blocked)', async () => {
+            mockSignInWithPopup.mockRejectedValueOnce({ code: 'auth/popup-blocked' });
+            mockSignInWithRedirect.mockResolvedValueOnce();
+            const props = baseProps();
+            const user = userEvent.setup();
+
+            render(<AdminPortal {...props} />);
+
+            await user.click(screen.getByRole('button', { name: /entrar com o google/i }));
+
+            await waitFor(() => {
+                expect(mockSignInWithPopup).toHaveBeenCalledTimes(1);
+                expect(mockSignInWithRedirect).toHaveBeenCalledTimes(1);
+            });
+            expect(screen.queryByText(/ocorreu um erro/i)).not.toBeInTheDocument();
         });
 
         it('executa logout no Firebase Auth e mantém a senha limpa ao voltar ao login', async () => {

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { getRedirectResult, onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { CheckCircle2, X } from 'lucide-react';
 import { auth, db, appId, isAuthorizedAdminEmail } from './config/firebase';
@@ -100,7 +100,31 @@ export default function App() {
 
   useEffect(() => {
     if (!auth) return;
+    let isMounted = true;
+
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!isMounted || !result?.user) return;
+        const userEmail = result.user.email || '';
+        if (isAuthorizedAdminEmail(userEmail)) {
+          setIsAdminAuthenticated(true);
+          setCurrentRoute('admin');
+          window.location.hash = '#/admin';
+          showToast('Bem-vinda ao Painel Administrativo, Rosy!');
+        } else {
+          await signOut(auth);
+          setIsAdminAuthenticated(false);
+          showToast(`Acesso negado. O e-mail ${userEmail} não tem permissão de administrador.`, 'error');
+        }
+      })
+      .catch((err) => {
+        if (!isMounted) return;
+        console.error('Erro no retorno do login Google:', err);
+        showToast('Ocorreu um erro ao concluir o login com Google. Tente novamente.', 'error');
+      });
+
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      if (!isMounted) return;
       const isGoogleUser = Boolean(
         currentUser?.providerData?.some((provider) => provider.providerId === 'google.com')
       );
@@ -112,7 +136,11 @@ export default function App() {
       setUser(isAuthorizedUser ? currentUser : null);
       setIsAdminAuthenticated(isAuthorizedUser);
     });
-    return () => unsubscribe();
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
