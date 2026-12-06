@@ -96,8 +96,9 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
             authCallback = cb;
             return vi.fn();
         });
-        mockOnSnapshot.mockImplementation((ref, cb) => {
-            if (ref?.path?.endsWith('salon_services')) {
+        mockOnSnapshot.mockImplementation((ref, maybeOptionsOrCb, maybeCb) => {
+            const cb = typeof maybeOptionsOrCb === 'function' ? maybeOptionsOrCb : maybeCb;
+            if (ref?.path?.endsWith('salon_services') && cb) {
                 servicesSnapshotCallback = cb;
                 cb({
                     empty: false,
@@ -375,8 +376,9 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
         });
 
         it('não perde os outros 9 serviços ao editar 1 serviço quando o Firestore estava vazio ou emite hasPendingWrites parcial', async () => {
-            mockOnSnapshot.mockImplementation((ref, cb) => {
-                if (ref?.path?.endsWith('salon_services')) {
+            mockOnSnapshot.mockImplementation((ref, maybeOptionsOrCb, maybeCb) => {
+                const cb = typeof maybeOptionsOrCb === 'function' ? maybeOptionsOrCb : maybeCb;
+                if (ref?.path?.endsWith('salon_services') && cb) {
                     servicesSnapshotCallback = cb;
                     cb({
                         empty: true,
@@ -472,11 +474,36 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
             await user.click(within(modalForm2).getByRole('button', { name: /^salvar$/i }));
 
             expect(await screen.findByText('Alterações salvas!')).toBeInTheDocument();
+            expect(await screen.findByText(/Nuvem Firebase conectada:/i)).toBeInTheDocument();
             expect(mockSetDoc).toHaveBeenLastCalledWith(
                 expect.objectContaining({ id: 'servico-01-corte' }),
                 expect.objectContaining({ imageUrl: 'https://exemplo.com/foto-salva-firebase.jpg' }),
                 { merge: true }
             );
+        });
+
+        it('exibe alerta persistente no painel quando leitura no Firestore é bloqueada nas regras', async () => {
+            mockOnSnapshot.mockImplementation((ref, maybeOptionsOrCb, maybeCb, maybeErrCb) => {
+                const errCb = typeof maybeOptionsOrCb === 'function' ? maybeCb : maybeErrCb;
+                if (ref?.path?.endsWith('salon_services') && errCb) {
+                    errCb({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
+                }
+                return vi.fn();
+            });
+
+            window.location.hash = '#/admin';
+            render(<App />);
+
+            act(() => {
+                authCallback?.({
+                    email: 'rosy.real@gmail.com',
+                    isAnonymous: false,
+                    providerData: [{ providerId: 'google.com' }],
+                });
+            });
+
+            expect(await screen.findByText(/Sincronização com a nuvem falhou/i)).toBeInTheDocument();
+            expect(screen.getByText(/Leitura bloqueada nas Regras do Firestore/i)).toBeInTheDocument();
         });
     });
 });

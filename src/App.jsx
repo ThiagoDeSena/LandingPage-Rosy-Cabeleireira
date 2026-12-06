@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { getRedirectResult, onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { CheckCircle2, X } from 'lucide-react';
-import { auth, db, appId, isAuthorizedAdminEmail } from './config/firebase';
+import { auth, db, appId, firebaseProjectId, isAuthorizedAdminEmail } from './config/firebase';
 import { BRAND_CONFIG, INITIAL_SERVICES_SEED } from './utils/constants';
 import PublicLanding from './pages/PublicLanding';
 import AdminPortal from './pages/AdminPortal';
@@ -75,6 +75,14 @@ export default function App() {
   const [currentRoute, setCurrentRoute] = useState(() => window.location.hash === '#/admin' ? 'admin' : 'public');
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
   const [toast, setToast] = useState(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState(() => ({
+    state: db ? 'connecting' : 'unconfigured',
+    projectId: firebaseProjectId || '',
+    docCount: 0,
+    errorMessage: db
+      ? ''
+      : 'Variáveis VITE_FIREBASE_* ausentes no build (configure na Vercel e faça Redeploy).',
+  }));
   const servicesRef = useRef(services);
   const serverDocIdsRef = useRef(new Set());
   const isSeedingRef = useRef(false);
@@ -102,7 +110,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
+    const duration = toast.type === 'error' ? 8000 : 4000;
+    const timer = setTimeout(() => setToast(null), duration);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -168,43 +177,88 @@ export default function App() {
     const servicesColRef = collection(db, 'artifacts', appId, 'public', 'data', 'salon_services');
     const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config');
 
-    const unsubscribeServices = onSnapshot(servicesColRef, async (snapshot) => {
-      if (snapshot.metadata?.hasPendingWrites) {
-        return;
-      }
-
-      if (snapshot.empty) {
-        serverDocIdsRef.current = new Set();
-        if (user && !isSeedingRef.current && !snapshot.metadata?.fromCache) {
-          isSeedingRef.current = true;
-          try {
-            const now = new Date().toISOString();
-            const sourceList = (servicesRef.current.length > 0
-              ? servicesRef.current
-              : normalizeServices(INITIAL_SERVICES_SEED)
-            ).map((item) => ({ ...item, updatedAt: item.updatedAt || now }));
-            await syncAllServicesBatch(sourceList);
-          } catch (seedError) {
-            console.error('Erro ao popular serviços iniciais:', seedError);
-          } finally {
-            isSeedingRef.current = false;
-          }
-        }
-      } else {
-        if (snapshot.metadata?.fromCache && snapshot.docs.length < servicesRef.current.length) {
-          setIsLoadingData(false);
+    const unsubscribeServices = onSnapshot(
+      servicesColRef,
+      { includeMetadataChanges: true },
+      async (snapshot) => {
+        if (snapshot.metadata?.hasPendingWrites) {
           return;
         }
-        serverDocIdsRef.current = new Set(snapshot.docs.map((d) => d.id));
-        const loadedServices = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
-        loadedServices.sort((a, b) => (a.order || 99) - (b.order || 99));
-        setServices(normalizeServices(loadedServices));
+
+        if (snapshot.empty) {
+          serverDocIdsRef.current = new Set();
+          if (user && !isSeedingRef.current && !snapshot.metadata?.fromCache) {
+            isSeedingRef.current = true;
+            try {
+              const now = new Date().toISOString();
+              const sourceList = (servicesRef.current.length > 0
+                ? servicesRef.current
+                : normalizeServices(INITIAL_SERVICES_SEED)
+              ).map((item) => ({ ...item, updatedAt: item.updatedAt || now }));
+              await syncAllServicesBatch(sourceList);
+              serverDocIdsRef.current = new Set(sourceList.map((s) => s.id));
+              setCloudSyncStatus({
+                state: 'synced',
+                projectId: firebaseProjectId || '',
+                docCount: sourceList.length,
+                errorMessage: '',
+              });
+            } catch (seedError) {
+              console.error('Erro ao popular serviços iniciais:', seedError);
+              setCloudSyncStatus({
+                state: 'error',
+                projectId: firebaseProjectId || '',
+                docCount: 0,
+                errorMessage:
+                  seedError?.code === 'permission-denied'
+                    ? 'Permissão negada ao gravar no Firestore (verifique as Regras no Firebase Console).'
+                    : seedError?.message || 'Erro ao gravar catálogo inicial no Firestore.',
+              });
+            } finally {
+              isSeedingRef.current = false;
+            }
+          } else if (!snapshot.metadata?.fromCache) {
+            setCloudSyncStatus({
+              state: 'empty',
+              projectId: firebaseProjectId || '',
+              docCount: 0,
+              errorMessage: 'Coleção ainda vazia no Firestore.',
+            });
+          }
+        } else {
+          if (snapshot.metadata?.fromCache && snapshot.docs.length < servicesRef.current.length) {
+            setIsLoadingData(false);
+            return;
+          }
+          serverDocIdsRef.current = new Set(snapshot.docs.map((d) => d.id));
+          const loadedServices = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
+          loadedServices.sort((a, b) => (a.order || 99) - (b.order || 99));
+          setServices(normalizeServices(loadedServices));
+          if (!snapshot.metadata?.fromCache) {
+            setCloudSyncStatus({
+              state: 'synced',
+              projectId: firebaseProjectId || '',
+              docCount: loadedServices.length,
+              errorMessage: '',
+            });
+          }
+        }
+        setIsLoadingData(false);
+      },
+      (error) => {
+        console.warn('Catálogo de serviços (Firestore):', error.message);
+        setCloudSyncStatus({
+          state: 'error',
+          projectId: firebaseProjectId || '',
+          docCount: 0,
+          errorMessage:
+            error?.code === 'permission-denied'
+              ? 'Leitura bloqueada nas Regras do Firestore (libere allow read: if true;).'
+              : error?.message || 'Falha ao ler catálogo do Firestore.',
+        });
+        setIsLoadingData(false);
       }
-      setIsLoadingData(false);
-    }, (error) => {
-      console.warn('Catálogo de serviços (Firestore):', error.message);
-      setIsLoadingData(false);
-    });
+    );
 
     const unsubscribeSettings = onSnapshot(settingsDocRef, (docSnap) => {
       if (docSnap.exists()) {
@@ -246,9 +300,32 @@ export default function App() {
 
   const notifySyncResult = (result, successMessage) => {
     if (result.status === 'local-only') {
+      const msg = !db
+        ? 'Firebase não configurado neste build (verifique as variáveis na Vercel).'
+        : 'Sessão do Firebase não conectada. Faça login novamente.';
+      setCloudSyncStatus({
+        state: 'error',
+        projectId: firebaseProjectId || '',
+        docCount: serverDocIdsRef.current.size,
+        errorMessage: msg,
+      });
       showToast('Salvo apenas localmente (sessão do Firebase não conectada).', 'error');
     } else if (result.status === 'error') {
       const code = result.error?.code || '';
+      const friendlyError =
+        code === 'permission-denied'
+          ? 'Permissão negada nas regras do Firestore.'
+          : code === 'invalid-argument' || code === 'resource-exhausted'
+            ? 'Foto/dados excederam o limite do documento.'
+            : result.error?.message || `Erro ao sincronizar (${code || 'desconhecido'}).`;
+
+      setCloudSyncStatus({
+        state: 'error',
+        projectId: firebaseProjectId || '',
+        docCount: serverDocIdsRef.current.size,
+        errorMessage: friendlyError,
+      });
+
       if (code === 'permission-denied') {
         showToast('Erro no Firebase: permissão negada nas regras do Firestore.', 'error');
       } else if (code === 'invalid-argument' || code === 'resource-exhausted') {
@@ -257,8 +334,20 @@ export default function App() {
         showToast(`Salvo localmente, mas houve erro ao sincronizar com o Firebase (${code || 'erro'}).`, 'error');
       }
     } else if (result.status === 'timeout') {
+      setCloudSyncStatus({
+        state: 'error',
+        projectId: firebaseProjectId || '',
+        docCount: serverDocIdsRef.current.size,
+        errorMessage: 'Firestore não respondeu em 15s (verifique VITE_FIREBASE_PROJECT_ID e conexão).',
+      });
       showToast(`${successMessage} (Sincronização com Firebase pendente)`, 'info');
     } else {
+      setCloudSyncStatus({
+        state: 'synced',
+        projectId: firebaseProjectId || '',
+        docCount: Math.max(serverDocIdsRef.current.size, servicesRef.current.length),
+        errorMessage: '',
+      });
       showToast(successMessage);
     }
   };
@@ -434,7 +523,7 @@ export default function App() {
       )}
 
       {currentRoute === 'admin' ? (
-        <AdminPortal services={services} isLoadingData={isLoadingData} salonSettings={salonSettings} isAdminAuthenticated={isAdminAuthenticated} setIsAdminAuthenticated={setIsAdminAuthenticated} salonRepository={salonRepository} onNavigatePublic={() => navigateTo('public')} showToast={showToast} />
+        <AdminPortal services={services} isLoadingData={isLoadingData} salonSettings={salonSettings} isAdminAuthenticated={isAdminAuthenticated} setIsAdminAuthenticated={setIsAdminAuthenticated} salonRepository={salonRepository} onNavigatePublic={() => navigateTo('public')} showToast={showToast} cloudSyncStatus={cloudSyncStatus} />
       ) : (
         <PublicLanding services={services} isLoadingData={isLoadingData} salonSettings={salonSettings} onNavigateAdmin={() => navigateTo('admin')} isAdminAuthenticated={isAdminAuthenticated} />
       )}

@@ -46,6 +46,7 @@ if (isFirebaseConfigured) {
 }
 
 export { auth, db, googleProvider };
+export const firebaseProjectId = firebaseConfig.projectId || '';
 export const appId = typeof window !== 'undefined' && window.__app_id ? window.__app_id : 'rosy-cabeleireira-app';
 
 /**

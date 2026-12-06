@@ -6,7 +6,7 @@ import ServiceFormModal from '../components/admin/ServiceFormModal';
 import { signInWithEmailAndPassword, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 import { auth, googleProvider, isAuthorizedAdminEmail } from '../config/firebase';
 
-export default function AdminPortal({ services, salonSettings, isAdminAuthenticated, setIsAdminAuthenticated, salonRepository, onNavigatePublic, showToast }) {
+export default function AdminPortal({ services, salonSettings, isAdminAuthenticated, setIsAdminAuthenticated, salonRepository, onNavigatePublic, showToast, cloudSyncStatus }) {
     const [loginEmail, setLoginEmail] = useState('');
     const [loginPin, setLoginPin] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -216,6 +216,47 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
                     <div className="p-5 rounded-2xl bg-[#1f1e1f] border border-zinc-800 flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-zinc-400">Destaques</p><p className="text-3xl font-bold text-amber-400 mt-1">{metrics.featuredCount}</p></div><div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center"><Star className="w-6 h-6" /></div></div>
                     <div className="p-5 rounded-2xl bg-[#1f1e1f] border border-zinc-800 flex items-center justify-between"><div><p className="text-xs uppercase tracking-wider text-zinc-400">Ocultos</p><p className="text-3xl font-bold text-zinc-300 mt-1">{metrics.hiddenCount}</p></div><div className="w-12 h-12 rounded-2xl bg-zinc-800 text-zinc-400 flex items-center justify-center"><EyeOff className="w-6 h-6" /></div></div>
                 </div>
+
+                {cloudSyncStatus && (
+                    <div
+                        className={`p-4 rounded-2xl border text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3 ${
+                            cloudSyncStatus.state === 'synced'
+                                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
+                                : cloudSyncStatus.state === 'error' || cloudSyncStatus.state === 'unconfigured'
+                                    ? 'bg-red-950/50 border-red-700 text-red-200'
+                                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                        }`}
+                    >
+                        <div className="flex items-start sm:items-center gap-2.5">
+                            {cloudSyncStatus.state === 'synced' ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+                            ) : (
+                                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5 sm:mt-0" />
+                            )}
+                            <span>
+                                {cloudSyncStatus.state === 'synced' && (
+                                    <>
+                                        <strong>Nuvem Firebase conectada:</strong> {cloudSyncStatus.docCount} serviço(s) sincronizado(s) no projeto{' '}
+                                        <code className="px-1.5 py-0.5 rounded bg-black/40">{cloudSyncStatus.projectId}</code> (visível em todos os aparelhos).
+                                    </>
+                                )}
+                                {(cloudSyncStatus.state === 'error' || cloudSyncStatus.state === 'unconfigured') && (
+                                    <>
+                                        <strong>Sincronização com a nuvem falhou</strong> (projeto:{' '}
+                                        <code className="px-1.5 py-0.5 rounded bg-black/40">{cloudSyncStatus.projectId || 'não definido'}</code>):{' '}
+                                        {cloudSyncStatus.errorMessage}
+                                    </>
+                                )}
+                                {cloudSyncStatus.state === 'connecting' && (
+                                    <>Conectando ao banco de dados Firebase (<code className="px-1.5 py-0.5 rounded bg-black/40">{cloudSyncStatus.projectId}</code>)...</>
+                                )}
+                                {cloudSyncStatus.state === 'empty' && (
+                                    <>Coleção vazia no Firebase (<code className="px-1.5 py-0.5 rounded bg-black/40">{cloudSyncStatus.projectId}</code>). Salve ou restaure os serviços para enviar à nuvem.</>
+                                )}
+                            </span>
+                        </div>
+                    </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-4">
                     <div className="flex flex-wrap items-center gap-2">
