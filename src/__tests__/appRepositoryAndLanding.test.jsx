@@ -329,7 +329,7 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
             expect(screen.getByRole('button', { name: /salvando/i })).toBeDisabled();
 
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(6100);
+                await vi.advanceTimersByTimeAsync(15100);
             });
 
             await waitFor(() => {
@@ -436,6 +436,47 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
             const persisted = JSON.parse(localStorage.getItem('rosy_salon_services_v1'));
             expect(persisted).toHaveLength(10);
             expect(persisted.find((s) => s.id === 'servico-01-corte').imageUrl).toBe('https://exemplo.com/foto-nova.jpg');
+        });
+
+        it('exibe erro claro quando Firestore recusa gravação de imagem (permission-denied) e salva corretamente quando permitido', async () => {
+            mockSetDoc.mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
+            window.location.hash = '#/admin';
+            const user = userEvent.setup();
+            render(<App />);
+
+            act(() => {
+                authCallback?.({
+                    email: 'rosy.real@gmail.com',
+                    isAnonymous: false,
+                    providerData: [{ providerId: 'google.com' }],
+                });
+            });
+
+            const corteText = await screen.findByText('Corte');
+            await user.click(within(corteText.closest('tr')).getByRole('button', { name: /editar/i }));
+            const modalForm = screen.getByText('Editar Serviço').closest('div').parentElement.parentElement;
+            const urlInput = within(modalForm).getByPlaceholderText(/cole aqui o link de uma imagem da internet/i);
+            await user.type(urlInput, 'https://exemplo.com/foto-bloqueada.jpg');
+            await user.click(within(modalForm).getByRole('button', { name: /^salvar$/i }));
+
+            expect(
+                await screen.findByText('Erro no Firebase: permissão negada nas regras do Firestore.')
+            ).toBeInTheDocument();
+
+            mockSetDoc.mockResolvedValueOnce();
+            await user.click(within(screen.getByText('Corte').closest('tr')).getByRole('button', { name: /editar/i }));
+            const modalForm2 = screen.getByText('Editar Serviço').closest('div').parentElement.parentElement;
+            const urlInput2 = within(modalForm2).getByPlaceholderText(/cole aqui o link de uma imagem da internet/i);
+            await user.clear(urlInput2);
+            await user.type(urlInput2, 'https://exemplo.com/foto-salva-firebase.jpg');
+            await user.click(within(modalForm2).getByRole('button', { name: /^salvar$/i }));
+
+            expect(await screen.findByText('Alterações salvas!')).toBeInTheDocument();
+            expect(mockSetDoc).toHaveBeenLastCalledWith(
+                expect.objectContaining({ id: 'servico-01-corte' }),
+                expect.objectContaining({ imageUrl: 'https://exemplo.com/foto-salva-firebase.jpg' }),
+                { merge: true }
+            );
         });
     });
 });

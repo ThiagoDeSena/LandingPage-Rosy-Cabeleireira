@@ -22,18 +22,27 @@ const compressImageFile = (file, maxWidth = 900, quality = 0.82) => {
                 }
 
                 const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
                 const ctx = canvas.getContext('2d');
                 if (!ctx) {
                     reject(new Error('Não foi possível processar a imagem no navegador.'));
                     return;
                 }
+                canvas.width = width;
+                canvas.height = height;
                 ctx.drawImage(img, 0, 0, width, height);
 
                 let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-                if (compressedDataUrl.length > 750_000) {
-                    compressedDataUrl = canvas.toDataURL('image/jpeg', 0.6);
+                if (compressedDataUrl.length > 350_000) {
+                    const scale = Math.min(1, 700 / Math.max(width, height));
+                    if (scale < 1) {
+                        canvas.width = Math.round(width * scale);
+                        canvas.height = Math.round(height * scale);
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    }
+                    compressedDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+                }
+                if (compressedDataUrl.length > 650_000) {
+                    compressedDataUrl = canvas.toDataURL('image/jpeg', 0.45);
                 }
                 resolve(compressedDataUrl);
             };

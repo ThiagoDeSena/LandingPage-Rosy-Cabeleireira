@@ -18,6 +18,22 @@ const normalizeServices = (list) =>
     id: item.id || item.seedId || `servico-${idx + 1}`,
   }));
 
+const sanitizeForFirestore = (obj) =>
+  Object.fromEntries(Object.entries(obj || {}).filter(([, value]) => value !== undefined));
+
+const syncAllServicesBatch = (listToSync) => {
+  const batch = writeBatch(db);
+  for (const item of listToSync) {
+    const docId = item.id || item.seedId;
+    batch.set(
+      doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId),
+      sanitizeForFirestore({ ...item, id: docId }),
+      { merge: true }
+    );
+  }
+  return batch.commit();
+};
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [isLoadingData, setIsLoadingData] = useState(false);
@@ -147,19 +163,6 @@ export default function App() {
     };
   }, []);
 
-  const syncAllServicesBatch = (listToSync) => {
-    const batch = writeBatch(db);
-    for (const item of listToSync) {
-      const docId = item.id || item.seedId;
-      batch.set(
-        doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId),
-        { ...item, id: docId },
-        { merge: true }
-      );
-    }
-    return batch.commit();
-  };
-
   useEffect(() => {
     if (!db) return;
     const servicesColRef = collection(db, 'artifacts', appId, 'public', 'data', 'salon_services');
@@ -217,12 +220,13 @@ export default function App() {
     return () => { unsubscribeServices(); unsubscribeSettings(); };
   }, [user]);
 
-  const persistToFirestore = async (writePromise, contextLabel, timeoutMs = 6000) => {
-    if (!db || !user) return { status: 'local-only' };
+  const persistToFirestore = async (buildWritePromise, contextLabel, timeoutMs = 15000) => {
+    const activeUser = user || auth?.currentUser;
+    if (!db || !activeUser) return { status: 'local-only' };
     let timeoutId;
     try {
       await Promise.race([
-        writePromise,
+        buildWritePromise(),
         new Promise((_, reject) => {
           timeoutId = setTimeout(() => reject(new Error('FIREBASE_TIMEOUT')), timeoutMs);
         }),
@@ -241,8 +245,17 @@ export default function App() {
   };
 
   const notifySyncResult = (result, successMessage) => {
-    if (result.status === 'error') {
-      showToast('Salvo localmente, mas houve erro ao sincronizar com o Firebase.', 'error');
+    if (result.status === 'local-only') {
+      showToast('Salvo apenas localmente (sessão do Firebase não conectada).', 'error');
+    } else if (result.status === 'error') {
+      const code = result.error?.code || '';
+      if (code === 'permission-denied') {
+        showToast('Erro no Firebase: permissão negada nas regras do Firestore.', 'error');
+      } else if (code === 'invalid-argument' || code === 'resource-exhausted') {
+        showToast('Erro no Firebase: foto/dados excederam o limite do documento.', 'error');
+      } else {
+        showToast(`Salvo localmente, mas houve erro ao sincronizar com o Firebase (${code || 'erro'}).`, 'error');
+      }
     } else if (result.status === 'timeout') {
       showToast(`${successMessage} (Sincronização com Firebase pendente)`, 'info');
     } else {
@@ -253,27 +266,33 @@ export default function App() {
   const salonRepository = {
     async createService(serviceData) {
       const newId = `servico-${Date.now()}`;
-      const newService = {
+      const newService = sanitizeForFirestore({
         ...serviceData,
         id: newId,
         seedId: newId,
         price: Number(serviceData.price) || 0,
         order: Number(serviceData.order) || servicesRef.current.length + 1,
         updatedAt: new Date().toISOString(),
-      };
+      });
 
       const nextServices = [...servicesRef.current, newService];
       setServices(nextServices);
 
       const shouldSyncAll = serverDocIdsRef.current.size === 0 && nextServices.length > 1;
       const result = await persistToFirestore(
-        db && user
-          ? (shouldSyncAll
-              ? syncAllServicesBatch(nextServices)
-              : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', newId), newService))
-          : Promise.resolve(),
+        () =>
+          shouldSyncAll
+            ? syncAllServicesBatch(nextServices)
+            : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', newId), newService),
         'Erro ao salvar novo serviço no Firebase'
       );
+      if (result.status === 'synced') {
+        if (shouldSyncAll) {
+          serverDocIdsRef.current = new Set(nextServices.map((s) => s.id));
+        } else {
+          serverDocIdsRef.current.add(newId);
+        }
+      }
       notifySyncResult(result, `Serviço "${serviceData.name}" adicionado com sucesso!`);
     },
 
@@ -281,31 +300,37 @@ export default function App() {
       if (!id) return;
       const currentList = servicesRef.current;
       const existingService = currentList.find((s) => s.id === id);
-      const normalizedUpdates = {
+      const normalizedUpdates = sanitizeForFirestore({
         ...updatedFields,
         ...(updatedFields.price !== undefined ? { price: Number(updatedFields.price) } : {}),
         id,
         updatedAt: new Date().toISOString(),
-      };
+      });
 
       const nextServices = currentList.map((s) =>
         s.id === id ? { ...s, ...normalizedUpdates } : s
       );
       setServices(nextServices);
 
-      const payloadToPersist = existingService
-        ? { ...existingService, ...normalizedUpdates }
-        : normalizedUpdates;
+      const payloadToPersist = sanitizeForFirestore(
+        existingService ? { ...existingService, ...normalizedUpdates } : normalizedUpdates
+      );
 
       const shouldSyncAll = serverDocIdsRef.current.size === 0 && nextServices.length > 1;
       const result = await persistToFirestore(
-        db && user
-          ? (shouldSyncAll
-              ? syncAllServicesBatch(nextServices)
-              : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), payloadToPersist, { merge: true }))
-          : Promise.resolve(),
+        () =>
+          shouldSyncAll
+            ? syncAllServicesBatch(nextServices)
+            : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), payloadToPersist, { merge: true }),
         'Erro ao atualizar serviço no Firebase'
       );
+      if (result.status === 'synced') {
+        if (shouldSyncAll) {
+          serverDocIdsRef.current = new Set(nextServices.map((s) => s.id));
+        } else {
+          serverDocIdsRef.current.add(id);
+        }
+      }
       notifySyncResult(result, 'Alterações salvas!');
     },
 
@@ -314,12 +339,13 @@ export default function App() {
       setServices((prev) => prev.filter((s) => s.id !== id));
 
       const result = await persistToFirestore(
-        db && user
-          ? deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id))
-          : Promise.resolve(),
+        () => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id)),
         'Erro ao remover serviço no Firebase'
       );
-      if (result.status === 'error') {
+      if (result.status === 'synced') {
+        serverDocIdsRef.current.delete(id);
+      }
+      if (result.status === 'error' || result.status === 'local-only') {
         showToast(`"${name}" removido localmente, mas houve erro no Firebase.`, 'error');
       } else {
         showToast(`Serviço "${name}" removido.`, 'info');
@@ -336,22 +362,25 @@ export default function App() {
       const commitRestore = () => {
         const batch = writeBatch(db);
         for (const item of restored) {
-          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', item.id), item);
+          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', item.id), sanitizeForFirestore(item));
         }
         return batch.commit();
       };
 
       const result = await persistToFirestore(
-        db && user ? commitRestore() : Promise.resolve(),
+        () => commitRestore(),
         'Erro ao restaurar catálogo no Firebase'
       );
+      if (result.status === 'synced') {
+        serverDocIdsRef.current = new Set(restored.map((item) => item.id));
+      }
       notifySyncResult(result, 'Catálogo padrão restaurado com sucesso!');
     },
 
     async applyBulkPercentageAdjustment(percentage) {
       const factor = 1 + Number(percentage) / 100;
       const now = new Date().toISOString();
-      const updatedList = services.map((s) => ({
+      const updatedList = servicesRef.current.map((s) => ({
         ...s,
         price: Math.round(Number(s.price) * factor),
         updatedAt: now,
@@ -362,13 +391,13 @@ export default function App() {
       const commitBulk = () => {
         const batch = writeBatch(db);
         for (const s of updatedList) {
-          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', s.id), s, { merge: true });
+          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', s.id), sanitizeForFirestore(s), { merge: true });
         }
         return batch.commit();
       };
 
       const result = await persistToFirestore(
-        db && user ? commitBulk() : Promise.resolve(),
+        () => commitBulk(),
         'Erro ao aplicar reajuste no Firebase'
       );
       notifySyncResult(result, `Reajuste de ${percentage}% aplicado!`);
@@ -378,9 +407,7 @@ export default function App() {
       setSalonSettings((prev) => ({ ...prev, ...newSettings }));
 
       const result = await persistToFirestore(
-        db && user
-          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config'), newSettings, { merge: true })
-          : Promise.resolve(),
+        () => setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config'), sanitizeForFirestore(newSettings), { merge: true }),
         'Erro ao salvar configurações no Firebase'
       );
       notifySyncResult(result, 'Configurações atualizadas!');
