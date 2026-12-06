@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getRedirectResult, onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { CheckCircle2, X } from 'lucide-react';
@@ -59,8 +59,12 @@ export default function App() {
   const [currentRoute, setCurrentRoute] = useState(() => window.location.hash === '#/admin' ? 'admin' : 'public');
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
   const [toast, setToast] = useState(null);
+  const servicesRef = useRef(services);
+  const serverDocIdsRef = useRef(new Set());
+  const isSeedingRef = useRef(false);
 
   useEffect(() => {
+    servicesRef.current = services;
     try {
       localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(services));
     } catch (e) {
@@ -143,28 +147,52 @@ export default function App() {
     };
   }, []);
 
+  const syncAllServicesBatch = (listToSync) => {
+    const batch = writeBatch(db);
+    for (const item of listToSync) {
+      const docId = item.id || item.seedId;
+      batch.set(
+        doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId),
+        { ...item, id: docId },
+        { merge: true }
+      );
+    }
+    return batch.commit();
+  };
+
   useEffect(() => {
     if (!db) return;
     const servicesColRef = collection(db, 'artifacts', appId, 'public', 'data', 'salon_services');
     const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config');
 
     const unsubscribeServices = onSnapshot(servicesColRef, async (snapshot) => {
+      if (snapshot.metadata?.hasPendingWrites) {
+        return;
+      }
+
       if (snapshot.empty) {
-        if (user) {
+        serverDocIdsRef.current = new Set();
+        if (user && !isSeedingRef.current && !snapshot.metadata?.fromCache) {
+          isSeedingRef.current = true;
           try {
-            const batch = writeBatch(db);
             const now = new Date().toISOString();
-            for (const item of INITIAL_SERVICES_SEED) {
-              const docId = item.id || item.seedId;
-              const serviceDoc = doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId);
-              batch.set(serviceDoc, { ...item, id: docId, updatedAt: now });
-            }
-            await batch.commit();
+            const sourceList = (servicesRef.current.length > 0
+              ? servicesRef.current
+              : normalizeServices(INITIAL_SERVICES_SEED)
+            ).map((item) => ({ ...item, updatedAt: item.updatedAt || now }));
+            await syncAllServicesBatch(sourceList);
           } catch (seedError) {
             console.error('Erro ao popular serviços iniciais:', seedError);
+          } finally {
+            isSeedingRef.current = false;
           }
         }
       } else {
+        if (snapshot.metadata?.fromCache && snapshot.docs.length < servicesRef.current.length) {
+          setIsLoadingData(false);
+          return;
+        }
+        serverDocIdsRef.current = new Set(snapshot.docs.map((d) => d.id));
         const loadedServices = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
         loadedServices.sort((a, b) => (a.order || 99) - (b.order || 99));
         setServices(normalizeServices(loadedServices));
@@ -230,15 +258,19 @@ export default function App() {
         id: newId,
         seedId: newId,
         price: Number(serviceData.price) || 0,
-        order: Number(serviceData.order) || services.length + 1,
+        order: Number(serviceData.order) || servicesRef.current.length + 1,
         updatedAt: new Date().toISOString(),
       };
 
-      setServices((prev) => [...prev, newService]);
+      const nextServices = [...servicesRef.current, newService];
+      setServices(nextServices);
 
+      const shouldSyncAll = serverDocIdsRef.current.size === 0 && nextServices.length > 1;
       const result = await persistToFirestore(
         db && user
-          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', newId), newService)
+          ? (shouldSyncAll
+              ? syncAllServicesBatch(nextServices)
+              : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', newId), newService))
           : Promise.resolve(),
         'Erro ao salvar novo serviço no Firebase'
       );
@@ -247,7 +279,8 @@ export default function App() {
 
     async updateService(id, updatedFields) {
       if (!id) return;
-      const existingService = services.find((s) => s.id === id);
+      const currentList = servicesRef.current;
+      const existingService = currentList.find((s) => s.id === id);
       const normalizedUpdates = {
         ...updatedFields,
         ...(updatedFields.price !== undefined ? { price: Number(updatedFields.price) } : {}),
@@ -255,17 +288,21 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
 
-      setServices((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, ...normalizedUpdates } : s))
+      const nextServices = currentList.map((s) =>
+        s.id === id ? { ...s, ...normalizedUpdates } : s
       );
+      setServices(nextServices);
 
       const payloadToPersist = existingService
         ? { ...existingService, ...normalizedUpdates }
         : normalizedUpdates;
 
+      const shouldSyncAll = serverDocIdsRef.current.size === 0 && nextServices.length > 1;
       const result = await persistToFirestore(
         db && user
-          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), payloadToPersist, { merge: true })
+          ? (shouldSyncAll
+              ? syncAllServicesBatch(nextServices)
+              : setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), payloadToPersist, { merge: true }))
           : Promise.resolve(),
         'Erro ao atualizar serviço no Firebase'
       );

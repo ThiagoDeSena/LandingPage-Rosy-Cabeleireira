@@ -31,7 +31,10 @@ const compressImageFile = (file, maxWidth = 900, quality = 0.82) => {
                 }
                 ctx.drawImage(img, 0, 0, width, height);
 
-                const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+                let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+                if (compressedDataUrl.length > 750_000) {
+                    compressedDataUrl = canvas.toDataURL('image/jpeg', 0.6);
+                }
                 resolve(compressedDataUrl);
             };
             img.onerror = () => reject(new Error('Não foi possível processar a imagem selecionada.'));

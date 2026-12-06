@@ -81,6 +81,7 @@ import {
 
 describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
     let authCallback;
+    let servicesSnapshotCallback;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -88,13 +89,27 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
         window.location.hash = '#/';
         vi.stubEnv('VITE_ADMIN_EMAIL', 'rosy.real@gmail.com');
         authCallback = null;
+        servicesSnapshotCallback = null;
 
         mockGetRedirectResult.mockResolvedValue(null);
         mockOnAuthStateChanged.mockImplementation((_auth, cb) => {
             authCallback = cb;
             return vi.fn();
         });
-        mockOnSnapshot.mockImplementation(() => vi.fn());
+        mockOnSnapshot.mockImplementation((ref, cb) => {
+            if (ref?.path?.endsWith('salon_services')) {
+                servicesSnapshotCallback = cb;
+                cb({
+                    empty: false,
+                    metadata: { fromCache: false, hasPendingWrites: false },
+                    docs: INITIAL_SERVICES_SEED.map((item) => ({
+                        id: item.id,
+                        data: () => ({ ...item }),
+                    })),
+                });
+            }
+            return vi.fn();
+        });
         mockSetDoc.mockResolvedValue();
         mockDeleteDoc.mockResolvedValue();
         mockBatchCommit.mockResolvedValue();
@@ -324,6 +339,7 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
         });
 
         it('restaura os 10 serviços originais em lote via Painel Admin', async () => {
+            mockOnSnapshot.mockImplementation(() => vi.fn());
             localStorage.setItem(
                 'rosy_salon_services_v1',
                 JSON.stringify([INITIAL_SERVICES_SEED[0]])
@@ -356,6 +372,70 @@ describe('App CRUD de Serviços, Landing Page e Utilitários', () => {
 
             await user.click(screen.getByRole('button', { name: /1\. preços & serviços/i }));
             expect(screen.getByText('Luzes')).toBeInTheDocument();
+        });
+
+        it('não perde os outros 9 serviços ao editar 1 serviço quando o Firestore estava vazio ou emite hasPendingWrites parcial', async () => {
+            mockOnSnapshot.mockImplementation((ref, cb) => {
+                if (ref?.path?.endsWith('salon_services')) {
+                    servicesSnapshotCallback = cb;
+                    cb({
+                        empty: true,
+                        metadata: { fromCache: true, hasPendingWrites: false },
+                        docs: [],
+                    });
+                }
+                return vi.fn();
+            });
+
+            window.location.hash = '#/admin';
+            const user = userEvent.setup();
+            render(<App />);
+
+            act(() => {
+                authCallback?.({
+                    email: 'rosy.real@gmail.com',
+                    isAnonymous: false,
+                    providerData: [{ providerId: 'google.com' }],
+                });
+            });
+
+            const corteText = await screen.findByText('Corte');
+            expect(screen.getByText('Luzes')).toBeInTheDocument();
+
+            await user.click(within(corteText.closest('tr')).getByRole('button', { name: /editar/i }));
+            const modalForm = screen.getByText('Editar Serviço').closest('div').parentElement.parentElement;
+            const urlInput = within(modalForm).getByPlaceholderText(/cole aqui o link de uma imagem da internet/i);
+            await user.type(urlInput, 'https://exemplo.com/foto-nova.jpg');
+            await user.click(within(modalForm).getByRole('button', { name: /^salvar$/i }));
+
+            // Simula o Firestore disparando snapshot local pendente (hasPendingWrites: true) apenas com o 1 serviço editado
+            act(() => {
+                servicesSnapshotCallback?.({
+                    empty: false,
+                    metadata: { fromCache: true, hasPendingWrites: true },
+                    docs: [
+                        {
+                            id: 'servico-01-corte',
+                            data: () => ({
+                                ...INITIAL_SERVICES_SEED[0],
+                                imageUrl: 'https://exemplo.com/foto-nova.jpg',
+                            }),
+                        },
+                    ],
+                });
+            });
+
+            // Todos os 10 serviços devem continuar na tela e no localStorage, e o lote completo foi enviado
+            expect(screen.getByText('Corte')).toBeInTheDocument();
+            expect(screen.getByText('Hidratação')).toBeInTheDocument();
+            expect(screen.getByText('Luzes')).toBeInTheDocument();
+            expect(mockWriteBatch).toHaveBeenCalled();
+            expect(mockBatchSet).toHaveBeenCalledTimes(10);
+            expect(mockBatchCommit).toHaveBeenCalled();
+
+            const persisted = JSON.parse(localStorage.getItem('rosy_salon_services_v1'));
+            expect(persisted).toHaveLength(10);
+            expect(persisted.find((s) => s.id === 'servico-01-corte').imageUrl).toBe('https://exemplo.com/foto-nova.jpg');
         });
     });
 });
