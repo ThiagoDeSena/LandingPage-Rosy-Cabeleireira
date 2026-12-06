@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
-import { signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { CheckCircle2, X } from 'lucide-react';
-import { auth, db, appId } from './config/firebase';
+import { auth, db, appId, isAuthorizedAdminEmail } from './config/firebase';
 import { BRAND_CONFIG, INITIAL_SERVICES_SEED } from './utils/constants';
 import PublicLanding from './pages/PublicLanding';
 import AdminPortal from './pages/AdminPortal';
@@ -39,15 +39,16 @@ export default function App() {
 
   const [salonSettings, setSalonSettings] = useState(() => {
     const defaultSettings = {
-      adminEmail: 'rosy@salaobeleza.com',
-      adminPin: 'rosy2025',
       promoBannerText: 'Preços acessíveis e promoções frequentes para cuidar da sua beleza e bem-estar!',
       whatsappNumber: BRAND_CONFIG.whatsappNumber,
     };
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.SETTINGS);
       if (saved) {
-        return { ...defaultSettings, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        delete parsed.adminEmail;
+        delete parsed.adminPin;
+        return { ...defaultSettings, ...parsed };
       }
     } catch (e) {
       console.warn('Erro ao ler configurações do localStorage:', e);
@@ -98,37 +99,42 @@ export default function App() {
   };
 
   useEffect(() => {
-    const initAuth = async () => {
-      try {
-        if (typeof window !== 'undefined' && window.__initial_auth_token) {
-          await signInWithCustomToken(auth, window.__initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-      } catch (err) {
-        console.error('Erro ao inicializar autenticação:', err);
-      }
-    };
-    initAuth();
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => setUser(currentUser));
+    if (!auth) return;
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      const isGoogleUser = Boolean(
+        currentUser?.providerData?.some((provider) => provider.providerId === 'google.com')
+      );
+      const isAuthorizedUser = Boolean(
+        currentUser &&
+        !currentUser.isAnonymous &&
+        (!isGoogleUser || isAuthorizedAdminEmail(currentUser.email))
+      );
+      setUser(isAuthorizedUser ? currentUser : null);
+      setIsAdminAuthenticated(isAuthorizedUser);
+    });
     return () => unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!db) return;
     const servicesColRef = collection(db, 'artifacts', appId, 'public', 'data', 'salon_services');
     const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config');
 
     const unsubscribeServices = onSnapshot(servicesColRef, async (snapshot) => {
       if (snapshot.empty) {
-        try {
-          for (const item of INITIAL_SERVICES_SEED) {
-            const docId = item.id || item.seedId;
-            const serviceDoc = doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId);
-            await setDoc(serviceDoc, { ...item, id: docId, updatedAt: new Date().toISOString() });
+        if (user) {
+          try {
+            const batch = writeBatch(db);
+            const now = new Date().toISOString();
+            for (const item of INITIAL_SERVICES_SEED) {
+              const docId = item.id || item.seedId;
+              const serviceDoc = doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', docId);
+              batch.set(serviceDoc, { ...item, id: docId, updatedAt: now });
+            }
+            await batch.commit();
+          } catch (seedError) {
+            console.error('Erro ao popular serviços iniciais:', seedError);
           }
-        } catch (seedError) {
-          console.error('Erro ao popular serviços iniciais:', seedError);
         }
       } else {
         const loadedServices = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
@@ -137,18 +143,56 @@ export default function App() {
       }
       setIsLoadingData(false);
     }, (error) => {
-      console.error('Erro ao carregar catálogo de serviços:', error);
+      console.warn('Catálogo de serviços (Firestore):', error.message);
       setIsLoadingData(false);
     });
 
     const unsubscribeSettings = onSnapshot(settingsDocRef, (docSnap) => {
-      if (docSnap.exists()) setSalonSettings((prev) => ({ ...prev, ...docSnap.data() }));
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        delete data.adminPin;
+        delete data.adminEmail;
+        setSalonSettings((prev) => ({ ...prev, ...data }));
+      }
     }, (error) => {
-      console.error('Erro ao carregar configurações:', error);
+      console.warn('Configurações do salão (Firestore):', error.message);
     });
 
     return () => { unsubscribeServices(); unsubscribeSettings(); };
   }, [user]);
+
+  const persistToFirestore = async (writePromise, contextLabel, timeoutMs = 6000) => {
+    if (!db || !user) return { status: 'local-only' };
+    let timeoutId;
+    try {
+      await Promise.race([
+        writePromise,
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error('FIREBASE_TIMEOUT')), timeoutMs);
+        }),
+      ]);
+      return { status: 'synced' };
+    } catch (err) {
+      if (err?.message === 'FIREBASE_TIMEOUT') {
+        console.warn(`${contextLabel}: Firestore demorou para responder (salvo localmente).`);
+        return { status: 'timeout', error: err };
+      }
+      console.error(`${contextLabel}:`, err);
+      return { status: 'error', error: err };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const notifySyncResult = (result, successMessage) => {
+    if (result.status === 'error') {
+      showToast('Salvo localmente, mas houve erro ao sincronizar com o Firebase.', 'error');
+    } else if (result.status === 'timeout') {
+      showToast(`${successMessage} (Sincronização com Firebase pendente)`, 'info');
+    } else {
+      showToast(successMessage);
+    }
+  };
 
   const salonRepository = {
     async createService(serviceData) {
@@ -164,21 +208,22 @@ export default function App() {
 
       setServices((prev) => [...prev, newService]);
 
-      if (user) {
-        try {
-          await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'salon_services'), newService);
-        } catch (err) {
-          console.error('Erro ao salvar novo serviço no Firebase:', err);
-        }
-      }
-      showToast(`Serviço "${serviceData.name}" adicionado com sucesso!`);
+      const result = await persistToFirestore(
+        db && user
+          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', newId), newService)
+          : Promise.resolve(),
+        'Erro ao salvar novo serviço no Firebase'
+      );
+      notifySyncResult(result, `Serviço "${serviceData.name}" adicionado com sucesso!`);
     },
 
     async updateService(id, updatedFields) {
       if (!id) return;
+      const existingService = services.find((s) => s.id === id);
       const normalizedUpdates = {
         ...updatedFields,
         ...(updatedFields.price !== undefined ? { price: Number(updatedFields.price) } : {}),
+        id,
         updatedAt: new Date().toISOString(),
       };
 
@@ -186,28 +231,34 @@ export default function App() {
         prev.map((s) => (s.id === id ? { ...s, ...normalizedUpdates } : s))
       );
 
-      if (user) {
-        try {
-          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), normalizedUpdates);
-        } catch (err) {
-          console.error('Erro ao atualizar serviço no Firebase:', err);
-        }
-      }
-      showToast('Alterações salvas!');
+      const payloadToPersist = existingService
+        ? { ...existingService, ...normalizedUpdates }
+        : normalizedUpdates;
+
+      const result = await persistToFirestore(
+        db && user
+          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id), payloadToPersist, { merge: true })
+          : Promise.resolve(),
+        'Erro ao atualizar serviço no Firebase'
+      );
+      notifySyncResult(result, 'Alterações salvas!');
     },
 
     async deleteService(id, name) {
       if (!id) return;
       setServices((prev) => prev.filter((s) => s.id !== id));
 
-      if (user) {
-        try {
-          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id));
-        } catch (err) {
-          console.error('Erro ao remover serviço no Firebase:', err);
-        }
+      const result = await persistToFirestore(
+        db && user
+          ? deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', id))
+          : Promise.resolve(),
+        'Erro ao remover serviço no Firebase'
+      );
+      if (result.status === 'error') {
+        showToast(`"${name}" removido localmente, mas houve erro no Firebase.`, 'error');
+      } else {
+        showToast(`Serviço "${name}" removido.`, 'info');
       }
-      showToast(`Serviço "${name}" removido.`, 'info');
     },
 
     async restoreDefaultCatalog() {
@@ -217,56 +268,57 @@ export default function App() {
       }));
       setServices(restored);
 
-      if (user) {
-        try {
-          for (const item of restored) {
-            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', item.id), item);
-          }
-        } catch (err) {
-          console.error('Erro ao restaurar catálogo no Firebase:', err);
+      const commitRestore = () => {
+        const batch = writeBatch(db);
+        for (const item of restored) {
+          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', item.id), item);
         }
-      }
-      showToast('Catálogo padrão restaurado com sucesso!');
+        return batch.commit();
+      };
+
+      const result = await persistToFirestore(
+        db && user ? commitRestore() : Promise.resolve(),
+        'Erro ao restaurar catálogo no Firebase'
+      );
+      notifySyncResult(result, 'Catálogo padrão restaurado com sucesso!');
     },
 
     async applyBulkPercentageAdjustment(percentage) {
       const factor = 1 + Number(percentage) / 100;
       const now = new Date().toISOString();
+      const updatedList = services.map((s) => ({
+        ...s,
+        price: Math.round(Number(s.price) * factor),
+        updatedAt: now,
+      }));
 
-      setServices((prev) =>
-        prev.map((s) => ({
-          ...s,
-          price: Math.round(Number(s.price) * factor),
-          updatedAt: now,
-        }))
-      );
+      setServices(updatedList);
 
-      if (user) {
-        try {
-          for (const s of services) {
-            await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', s.id), {
-              price: Math.round(Number(s.price) * factor),
-              updatedAt: now,
-            });
-          }
-        } catch (err) {
-          console.error('Erro ao aplicar reajuste no Firebase:', err);
+      const commitBulk = () => {
+        const batch = writeBatch(db);
+        for (const s of updatedList) {
+          batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'salon_services', s.id), s, { merge: true });
         }
-      }
-      showToast(`Reajuste de ${percentage}% aplicado!`);
+        return batch.commit();
+      };
+
+      const result = await persistToFirestore(
+        db && user ? commitBulk() : Promise.resolve(),
+        'Erro ao aplicar reajuste no Firebase'
+      );
+      notifySyncResult(result, `Reajuste de ${percentage}% aplicado!`);
     },
 
     async saveSettings(newSettings) {
       setSalonSettings((prev) => ({ ...prev, ...newSettings }));
 
-      if (user) {
-        try {
-          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config'), newSettings, { merge: true });
-        } catch (err) {
-          console.error('Erro ao salvar configurações no Firebase:', err);
-        }
-      }
-      showToast('Configurações atualizadas!');
+      const result = await persistToFirestore(
+        db && user
+          ? setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'salon_settings', 'config'), newSettings, { merge: true })
+          : Promise.resolve(),
+        'Erro ao salvar configurações no Firebase'
+      );
+      notifySyncResult(result, 'Configurações atualizadas!');
     },
   };
 

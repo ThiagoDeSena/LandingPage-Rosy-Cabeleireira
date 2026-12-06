@@ -3,10 +3,13 @@ import { Eye, ShieldCheck, AlertCircle, Sliders, LogOut, CheckCircle2, DollarSig
 import { SALON_IMAGE_PRESETS, formatCurrency } from '../utils/constants';
 import SalonLogo from '../components/common/SalonLogo';
 import ServiceFormModal from '../components/admin/ServiceFormModal';
+import { signInWithEmailAndPassword, signInWithPopup, signOut } from 'firebase/auth';
+import { auth, googleProvider, isAuthorizedAdminEmail } from '../config/firebase';
 
 export default function AdminPortal({ services, salonSettings, isAdminAuthenticated, setIsAdminAuthenticated, salonRepository, onNavigatePublic, showToast }) {
-    const [loginEmail, setLoginEmail] = useState('rosy@salaobeleza.com');
+    const [loginEmail, setLoginEmail] = useState('');
     const [loginPin, setLoginPin] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [loginError, setLoginError] = useState('');
     const [activeAdminTab, setActiveAdminTab] = useState('catalog');
     const [adminSearch, setAdminSearch] = useState('');
@@ -21,15 +24,53 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
     // eslint-disable-next-line react-hooks/set-state-in-effect
     useEffect(() => { setSettingsForm(salonSettings); }, [salonSettings]);
 
-    const handleAdminLogin = (e) => {
+    const handleAdminLogin = async (e) => {
         e.preventDefault();
-        const expectedPin = salonSettings?.adminPin || 'rosy2025';
-        if (loginPin.trim() === expectedPin || loginPin.trim() === '123456' || loginPin.trim() === 'rosy2025') {
+        if (!auth) {
+            setLoginError('Firebase não configurado. Verifique as variáveis no arquivo .env.');
+            return;
+        }
+        try {
+            await signInWithEmailAndPassword(auth, loginEmail, loginPin);
+
+            setLoginPin('');
+            setShowPassword(false);
             setIsAdminAuthenticated(true);
             setLoginError('');
             showToast('Bem-vinda ao Painel Administrativo, Rosy!');
-        } else {
-            setLoginError(`Senha incorreta. Para testar agora, digite "${expectedPin}" ou clique no botão de Acesso Rápido abaixo.`);
+        } catch {
+            setLoginError('E-mail ou senha incorretos. Tente novamente.')
+        };
+    };
+
+    const handleGoogleLogin = async () => {
+        setLoginError('');
+        if (!auth || !googleProvider) {
+            setLoginError('Firebase não configurado. Verifique as variáveis no arquivo .env.');
+            return;
+        }
+        try {
+            const result = await signInWithPopup(auth, googleProvider);
+            const userEmail = result.user.email || '';
+
+            if (isAuthorizedAdminEmail(userEmail, salonSettings?.adminEmail)) {
+                setLoginPin('');
+                setShowPassword(false);
+                setIsAdminAuthenticated(true);
+                setLoginError('');
+                showToast('Bem-vinda ao Painel Administrativo, Rosy!');
+            } else {
+                await signOut(auth);
+                setIsAdminAuthenticated(false);
+                setLoginError(`Acesso negado. O e-mail ${userEmail} não tem permissão de administrador.`);
+            }
+        } catch (error) {
+            console.error('Erro no login com Google:', error);
+            if (error?.code === 'auth/popup-closed-by-user') {
+                setLoginError('Login cancelado. A janela do Google foi fechada antes de concluir.');
+            } else {
+                setLoginError('Ocorreu um erro ao tentar acessar com o Google. Tente novamente.');
+            }
         }
     };
 
@@ -44,7 +85,7 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
 
     const filteredAdminServices = useMemo(() => {
         return services.filter((s) => {
-            const matchesSearch = !adminSearch.trim() || s.name.toLowerCase().includes(adminSearch.toLowerCase()) || (s.category && s.category.toLowerCase().includes(adminSearch.toLowerCase()));
+            const matchesSearch = !adminSearch.trim() || (s.name || '').toLowerCase().includes(adminSearch.toLowerCase()) || (s.category && s.category.toLowerCase().includes(adminSearch.toLowerCase()));
             const matchesStatus = statusFilter === 'all' ? true : statusFilter === 'active' ? s.active !== false : s.active === false;
             return matchesSearch && matchesStatus;
         });
@@ -52,7 +93,7 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
 
     const handleInlinePriceSave = async (service) => {
         const newPriceVal = inlinePrices[service.id];
-        if (newPriceVal === undefined || Number(newPriceVal) === service.price) return;
+        if (newPriceVal === undefined || newPriceVal === '' || Number.isNaN(Number(newPriceVal)) || Number(newPriceVal) < 0 || Number(newPriceVal) === Number(service.price)) return;
         setSavingPriceId(service.id);
         await salonRepository.updateService(service.id, { price: Number(newPriceVal) });
         setInlinePrices((prev) => { const next = { ...prev }; delete next[service.id]; return next; });
@@ -83,14 +124,59 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
                         <p className="text-xs sm:text-sm text-zinc-400">Gerencie preços, adicione novos serviços ou oculte procedimentos sem precisar alterar código.</p>
                     </div>
                     <form onSubmit={handleAdminLogin} className="space-y-4">
-                        <div><label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">E-mail / Usuário</label><input type="email" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} required className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm focus:outline-none focus:border-[#F23030]" /></div>
-                        <div><label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Senha (Padrão: {salonSettings?.adminPin || 'rosy2025'})</label><input type="password" value={loginPin} onChange={(e) => setLoginPin(e.target.value)} required className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm focus:outline-none focus:border-[#F23030]" /></div>
+                        <div><label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">E-mail / Usuário</label><input type="email" value={loginEmail} onFocus={() => setLoginError('')} onChange={(e) => { if (loginError) setLoginError(''); setLoginEmail(e.target.value); }} placeholder="exemplo@email.com" required className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm focus:outline-none focus:border-[#F23030]" /></div>
+                        <div>
+                            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Senha</label>
+                            <div className="relative">
+                                <input
+                                    type={showPassword ? 'text' : 'password'}
+                                    value={loginPin}
+                                    onFocus={() => setLoginError('')}
+                                    onChange={(e) => {
+                                        if (loginError) setLoginError('');
+                                        setLoginPin(e.target.value);
+                                    }}
+                                    placeholder="••••••••"
+                                    required
+                                    autoComplete="current-password"
+                                    className="w-full pl-4 pr-11 py-3 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm focus:outline-none focus:border-[#F23030]"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPassword((prev) => !prev)}
+                                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white transition p-1 cursor-pointer focus:outline-none"
+                                    title={showPassword ? 'Ocultar senha' : 'Ver senha'}
+                                >
+                                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                            </div>
+                        </div>
                         {loginError && <div className="p-3 rounded-xl bg-red-950/70 border border-red-800 text-red-200 text-xs flex items-start gap-2"><AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" /><span>{loginError}</span></div>}
                         <button type="submit" className="w-full py-3.5 rounded-xl bg-[#F23030] hover:bg-red-600 text-white font-bold text-sm uppercase tracking-wider transition shadow-lg shadow-[#F23030]/25 cursor-pointer">Entrar no Painel Admin</button>
                     </form>
-                    <div className="pt-4 border-t border-zinc-800 space-y-3">
-                        <button type="button" onClick={() => { setIsAdminAuthenticated(true); showToast('Acesso rápido liberado!'); }} className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-[#F28888] text-xs font-semibold transition border border-zinc-700 cursor-pointer">⚡ Testar Agora (Demonstração)</button>
+
+                    {/* Divisor "OU" */}
+                    <div className="flex items-center gap-3 py-2">
+                        <div className="h-px w-full bg-zinc-800"></div>
+                        <span className="text-[10px] text-zinc-500 uppercase tracking-widest font-bold">ou</span>
+                        <div className="h-px w-full bg-zinc-800"></div>
                     </div>
+
+                    {/* Botão do Google */}
+                    <button
+                        type="button"
+                        onClick={handleGoogleLogin}
+                        className="w-full py-3.5 rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-sm tracking-wide transition shadow-lg flex items-center justify-center gap-3 cursor-pointer"
+                    >
+                        <svg className="w-5 h-5" viewBox="0 0 24 24">
+                            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+                            <path fill="none" d="M1 1h22v22H1z" />
+                        </svg>
+                        Entrar com o Google
+                    </button>
                 </div>
                 <p className="text-center text-xs text-zinc-500">Rota protegida: <code className="text-zinc-400">#/admin</code> • Rosy Cabeleireira ERP v2.0</p>
             </div>
@@ -104,7 +190,7 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
                     <div className="flex items-center gap-4"><SalonLogo size="sm" lightText={true} /><span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F23030]/15 border border-[#F23030]/40 text-[#F28888] text-xs font-semibold"><Sliders className="w-3.5 h-3.5" /><span>Gerenciador de Preços</span></span></div>
                     <div className="flex items-center gap-3">
                         <button onClick={onNavigatePublic} className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 border border-zinc-700 transition cursor-pointer"><Eye className="w-4 h-4 text-[#F28888]" /><span>Ver Site Público</span></button>
-                        <button onClick={() => { setIsAdminAuthenticated(false); showToast('Sessão administrativa encerrada.', 'info'); }} className="p-2 rounded-xl bg-zinc-900 hover:bg-red-950/60 text-zinc-400 hover:text-red-300 border border-zinc-800 transition cursor-pointer" title="Sair do Modo Admin"><LogOut className="w-4 h-4" /></button>
+                        <button onClick={async () => { if (auth) { try { await signOut(auth); } catch (err) { console.error('Erro ao sair:', err); } } setLoginPin(''); setShowPassword(false); setIsAdminAuthenticated(false); showToast('Sessão administrativa encerrada.', 'info'); }} className="p-2 rounded-xl bg-zinc-900 hover:bg-red-950/60 text-zinc-400 hover:text-red-300 border border-zinc-800 transition cursor-pointer" title="Sair do Modo Admin"><LogOut className="w-4 h-4" /></button>
                     </div>
                 </div>
             </header>
@@ -235,9 +321,8 @@ export default function AdminPortal({ services, salonSettings, isAdminAuthentica
                         <div><h3 className="font-serif text-2xl font-bold text-white">Configurações Gerais</h3></div>
                         <div className="space-y-4">
                             <div><label className="block text-xs font-bold uppercase text-zinc-400 mb-1.5">Frase de Destaque no Topo</label><input type="text" value={settingsForm.promoBannerText || ''} onChange={(e) => setSettingsForm((prev) => ({ ...prev, promoBannerText: e.target.value }))} className="w-full px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white focus:outline-none focus:border-[#F23030]" /></div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                <div><label className="block text-xs font-bold uppercase text-zinc-400 mb-1.5">WhatsApp (DDI e DDD)</label><input type="text" value={settingsForm.whatsappNumber || ''} onChange={(e) => setSettingsForm((prev) => ({ ...prev, whatsappNumber: e.target.value }))} className="w-full px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white focus:outline-none focus:border-[#F23030]" /></div>
-                                <div><label className="block text-xs font-bold uppercase text-zinc-400 mb-1.5">Senha Admin</label><input type="text" value={settingsForm.adminPin || ''} onChange={(e) => setSettingsForm((prev) => ({ ...prev, adminPin: e.target.value }))} className="w-full px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white focus:outline-none focus:border-[#F23030]" /></div>
+                            <div className="space-y-4">
+                                <div><label className="block text-xs font-bold uppercase text-zinc-400 mb-1.5">WhatsApp (DDI e DDD)</label><input type="text" value={settingsForm.whatsappNumber || ''} onChange={(e) => setSettingsForm((prev) => ({ ...prev, whatsappNumber: e.target.value }))} placeholder="Ex: 5585986344404" className="w-full px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white focus:outline-none focus:border-[#F23030]" /></div>
                             </div>
                             <div className="pt-2"><button onClick={() => salonRepository.saveSettings(settingsForm)} className="px-6 py-3 rounded-xl bg-[#F23030] hover:bg-red-600 text-white text-xs font-bold uppercase tracking-wider transition cursor-pointer">Salvar Configurações</button></div>
                         </div>

@@ -25,6 +25,10 @@ const compressImageFile = (file, maxWidth = 900, quality = 0.82) => {
                 canvas.width = width;
                 canvas.height = height;
                 const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    reject(new Error('Não foi possível processar a imagem no navegador.'));
+                    return;
+                }
                 ctx.drawImage(img, 0, 0, width, height);
 
                 const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
@@ -68,6 +72,7 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
     const [photoError, setPhotoError] = useState('');
     const [isDragging, setIsDragging] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState('');
 
     const fileInputRef = useRef(null);
 
@@ -136,14 +141,21 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (!formData.name.trim()) return;
+        setSubmitError('');
         setIsSubmitting(true);
-        await onSave({
-            ...formData,
-            price: Number(formData.price) || 0,
-            imageUrl: formData.imageUrl || SALON_IMAGE_PRESETS[0].url,
-            whatsappKey: formData.whatsappKey.trim() || formData.name.trim(),
-        });
-        setIsSubmitting(false);
+        try {
+            await onSave({
+                ...formData,
+                price: Math.max(0, Number(formData.price) || 0),
+                imageUrl: formData.imageUrl || SALON_IMAGE_PRESETS[0].url,
+                whatsappKey: formData.whatsappKey.trim() || formData.name.trim(),
+            });
+        } catch (err) {
+            console.error('Erro ao salvar serviço:', err);
+            setSubmitError('Não foi possível salvar o serviço. Tente novamente.');
+        } finally {
+            setIsSubmitting(false);
+        }
     };
 
     return (
@@ -219,13 +231,12 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
                             onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
                             onDragLeave={() => setIsDragging(false)}
                             onDrop={handleDrop}
-                            className={`p-4 rounded-2xl border-2 border-dashed transition-all ${
-                                isDragging
+                            className={`p-4 rounded-2xl border-2 border-dashed transition-all ${isDragging
                                     ? 'border-[#F23030] bg-[#F23030]/10'
                                     : isUploadedPhoto
-                                    ? 'border-emerald-500/50 bg-emerald-950/15'
-                                    : 'border-zinc-700 bg-zinc-900/70 hover:border-[#F28888]/60'
-                            }`}
+                                        ? 'border-emerald-500/50 bg-emerald-950/15'
+                                        : 'border-zinc-700 bg-zinc-900/70 hover:border-[#F28888]/60'
+                                }`}
                         >
                             <div className="flex flex-col sm:flex-row items-center gap-4">
                                 <div className="relative w-24 h-24 rounded-2xl overflow-hidden border-2 border-zinc-700 shrink-0 bg-zinc-800 shadow-md">
@@ -266,8 +277,8 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
                                                 {isProcessingPhoto
                                                     ? 'Processando foto...'
                                                     : isUploadedPhoto
-                                                    ? 'Trocar Foto'
-                                                    : 'Escolher Foto do Aparelho'}
+                                                        ? 'Trocar Foto'
+                                                        : 'Escolher Foto do Aparelho'}
                                             </span>
                                         </button>
 
@@ -313,11 +324,10 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
                                                 key={preset.url}
                                                 type="button"
                                                 onClick={() => handleSelectPreset(preset.url)}
-                                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap border transition flex items-center gap-1 cursor-pointer ${
-                                                    isSelectedPreset
+                                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap border transition flex items-center gap-1 cursor-pointer ${isSelectedPreset
                                                         ? 'bg-[#F23030] text-white border-[#F23030]'
                                                         : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:text-white'
-                                                }`}
+                                                    }`}
                                             >
                                                 {isSelectedPreset && <Check className="w-3 h-3" />}
                                                 <span>{preset.label}</span>
@@ -356,10 +366,14 @@ export default function ServiceFormModal({ service, onClose, onSave }) {
                         </label>
                     </div>
 
+                    {submitError && (
+                        <p className="text-xs text-red-400 font-medium text-right">{submitError}</p>
+                    )}
+
                     <div className="flex items-center justify-end gap-3 pt-4 border-t border-zinc-800">
                         <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold cursor-pointer">Cancelar</button>
                         <button type="submit" disabled={isSubmitting || isProcessingPhoto} className="px-6 py-2.5 rounded-xl bg-[#F23030] hover:bg-red-600 text-white text-xs font-bold uppercase tracking-wider shadow-lg cursor-pointer">
-                            {isSubmitting ? 'Salvando...' : 'Salvar Serviço'}
+                            {isSubmitting ? 'Salvando...' : 'Salvar'}
                         </button>
                     </div>
                 </form>

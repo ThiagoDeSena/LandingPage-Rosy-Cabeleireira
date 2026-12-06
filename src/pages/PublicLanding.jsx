@@ -39,7 +39,7 @@ export default function PublicLanding({ services, isLoadingData, salonSettings, 
     const filteredServices = useMemo(() => {
         return activeServices.filter((service) => {
             const matchesCategory = selectedCategory === 'Todos' || (selectedCategory === 'Promoções' ? service.featured : service.category === selectedCategory);
-            const matchesSearch = !searchQuery.trim() || service.name.toLowerCase().includes(searchQuery.toLowerCase()) || (service.category && service.category.toLowerCase().includes(searchQuery.toLowerCase()));
+            const matchesSearch = !searchQuery.trim() || (service.name || '').toLowerCase().includes(searchQuery.toLowerCase()) || (service.category && service.category.toLowerCase().includes(searchQuery.toLowerCase()));
             return matchesCategory && matchesSearch;
         });
     }, [activeServices, selectedCategory, searchQuery]);
@@ -55,7 +55,7 @@ export default function PublicLanding({ services, isLoadingData, salonSettings, 
                 <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[#f2e5dc]">
                         <Sparkles className="w-3.5 h-3.5 text-[#F23030] shrink-0" />
-                        <span className="truncate max-w-xs sm:max-w-none">{salonSettings.promoBannerText}</span>
+                        <span className="truncate max-w-xs sm:max-w-none">{salonSettings?.promoBannerText}</span>
                     </div>
                     <div className="flex items-center gap-4 ml-auto">
                         <a href={BRAND_CONFIG.mapsHeroUrl} target="_blank" rel="noopener noreferrer" className="hidden md:flex items-center gap-1 text-zinc-400 hover:text-white transition">
@@ -138,8 +138,7 @@ export default function PublicLanding({ services, isLoadingData, salonSettings, 
                 <div className="max-w-7xl mx-auto">
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
                         <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
-                            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-red-50 text-[#F23030] text-xs font-bold uppercase tracking-widest"><span>Nossa História & Espaço</span></div>
-                            <h2 className="font-serif text-4xl sm:text-5xl font-bold text-[#F23030]">Sobre nós</h2>
+                            <h2 className="font-serif text-4xl sm:text-5xl font-bold text-[#F23030]">Nossa História</h2>
                             <p className="text-lg sm:text-xl text-zinc-700 leading-relaxed font-normal">O Salão de Beleza <strong>Rosy Cabeleireira</strong> está localizado na <a href={BRAND_CONFIG.mapsAboutUrl} target="_blank" rel="noopener noreferrer" className="text-[#F23030] font-semibold underline decoration-[#F28888] underline-offset-4 hover:text-red-700 inline-flex items-center gap-1"><span>{BRAND_CONFIG.addressText}</span><ExternalLink className="w-4 h-4 inline" /></a>, oferecemos uma variedade de serviços para mulheres que desejam cuidar da sua beleza e bem-estar, com preços acessíveis e promoções frequentes.</p>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 text-left">
                                 <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200/80 flex items-start gap-3.5"><div className="p-2.5 rounded-xl bg-[#F23030]/10 text-[#F23030] shrink-0"><Sparkles className="w-5 h-5" /></div><div><h4 className="font-bold text-zinc-900 text-sm">Produtos de Qualidade</h4><p className="text-xs text-zinc-600 mt-1">Tratamentos selecionados para proteger a saúde e o brilho dos seus fios.</p></div></div>
@@ -166,7 +165,6 @@ export default function PublicLanding({ services, isLoadingData, salonSettings, 
             <section id="servicos" className="py-20 px-4 sm:px-6 lg:px-8 bg-[#121212] relative">
                 <div className="max-w-7xl mx-auto space-y-10">
                     <div className="text-center space-y-3 max-w-2xl mx-auto">
-                        <span className="text-xs font-bold uppercase tracking-[0.2em] text-[#F28888]">Tabela Atualizada em Tempo Real</span>
                         <h2 className="font-serif text-4xl sm:text-5xl font-bold text-[#f2e5dc]">Serviços</h2>
                         <p className="text-zinc-400 text-sm sm:text-base">Escolha o procedimento ideal para o seu cabelo. Clique em <strong className="text-white">Ver Preços</strong> para tirar dúvidas direto no WhatsApp ou selecione vários serviços para simular um pacote!</p>
                     </div>
@@ -249,8 +247,7 @@ export default function PublicLanding({ services, isLoadingData, salonSettings, 
             <section id="contatos" className="bg-[#1f1e1f] py-20 px-4 sm:px-6 lg:px-8 border-t border-zinc-800">
                 <div className="max-w-5xl mx-auto text-center space-y-10">
                     <div className="space-y-2">
-                        <span className="text-xs font-bold uppercase tracking-[0.2em] text-[#F28888]">Fale Conosco & Redes Sociais</span>
-                        <h3 className="font-serif text-4xl sm:text-5xl font-bold text-white">Contatos</h3>
+                        <h3 className="font-serif text-4xl sm:text-5xl font-bold text-white">Fale Conosco</h3>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                         <a href={`https://wa.me/${activePhone}?text=${encodeURIComponent('Olá, quero fazer meus cabelos!')}`} target="_blank" rel="noopener noreferrer" className="group p-6 rounded-2xl bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-800 hover:border-[#F28888] transition-all flex flex-col items-center justify-center gap-3 shadow-lg"><div className="w-12 h-12 rounded-full bg-emerald-500/10 text-emerald-400 group-hover:bg-emerald-500 group-hover:text-white flex items-center justify-center transition-colors"><WhatsApp className="w-6 h-6" /></div><div><p className="text-xs uppercase tracking-wider text-zinc-400">WhatsApp Agendamentos</p><p className="text-lg font-bold text-white group-hover:text-[#FE8F8F] transition-colors mt-0.5">{BRAND_CONFIG.whatsappDisplay}</p></div></a>

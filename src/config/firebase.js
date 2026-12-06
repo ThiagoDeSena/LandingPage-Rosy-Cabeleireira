@@ -1,20 +1,56 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
-const firebaseConfig =
-    typeof window !== 'undefined' && window.__firebase_config
-        ? JSON.parse(window.__firebase_config)
-        : {
-            apiKey: 'mock-api-key',
-            authDomain: 'mock-app.firebaseapp.com',
-            projectId: 'mock-app',
-            storageBucket: 'mock-app.appspot.com',
-            messagingSenderId: '1234567890',
-            appId: '1:1234567890:web:mockappid',
-        };
+const firebaseConfig = {
+    apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+    authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+    storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    appId: import.meta.env.VITE_FIREBASE_APP_ID,
+    measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
+};
 
-const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const isFirebaseConfigured = Boolean(
+    firebaseConfig.apiKey &&
+    firebaseConfig.authDomain &&
+    firebaseConfig.projectId &&
+    firebaseConfig.appId
+);
+
+let auth = null;
+let db = null;
+let googleProvider = null;
+
+if (isFirebaseConfigured) {
+    try {
+        const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+        googleProvider = new GoogleAuthProvider();
+        googleProvider.setCustomParameters({ prompt: 'select_account' });
+    } catch (error) {
+        console.error('Erro ao inicializar o Firebase:', error);
+    }
+} else {
+    console.warn(
+        'Firebase não configurado: verifique se o arquivo .env está dentro da pasta rosy-app/ com as variáveis VITE_FIREBASE_*.'
+    );
+}
+
+export { auth, db, googleProvider };
 export const appId = typeof window !== 'undefined' && window.__app_id ? window.__app_id : 'rosy-cabeleireira-app';
+
+/**
+ * Checks whether an email matches the comma-separated VITE_ADMIN_EMAIL allowlist.
+ */
+export const isAuthorizedAdminEmail = (email, fallbackEmail = '') => {
+    if (!email) return false;
+    const rawEmails = import.meta.env.VITE_ADMIN_EMAIL || fallbackEmail || '';
+    const allowedEmails = rawEmails
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+    return allowedEmails.includes(email.trim().toLowerCase());
+};
